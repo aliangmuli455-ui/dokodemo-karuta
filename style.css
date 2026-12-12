@@ -69,6 +69,8 @@ select { font-size: 16px; padding: 4px 8px; }
 .scoreboard .sc .bd { font-style: normal; font-size: 11px; font-weight: 700; border-radius: 99px; padding: 1px 7px; color: #fff; }
 .scoreboard .sc .bd.pass { background: #888; }
 .scoreboard .sc .bd.lock { background: var(--red); }
+.scoreboard .sc .bd.turn { background: var(--blue); }
+.scoreboard .sc.now { border-color: var(--blue); box-shadow: 0 0 0 2px #d4e1ff; }
 .scoreboard .sc b { font-size: 20px; color: var(--red); font-variant-numeric: tabular-nums; }
 .readbox { border: 2px solid var(--line); border-radius: 14px; padding: 12px; min-height: 64px; }
 .readbox.active { border-color: var(--red); background: #fff6f6; }
@@ -80,6 +82,22 @@ select { font-size: 16px; padding: 4px 8px; }
 .readlist button:disabled { opacity: .4; }
 .readlist img { width: 40px; height: 40px; object-fit: contain; background: #f5f5f5; border-radius: 4px; flex: none; }
 .host-foot { margin-top: 18px; }
+.modesel { font-weight: 700; }
+
+/* ホスト：「順番に答える」 */
+.turnbox .last { margin: 0 0 4px; }
+.turnbox .pick { display: flex; gap: 12px; align-items: center; margin: 8px 0; }
+.turnbox .pick img { width: 84px; height: 84px; object-fit: contain; background: #fff; border-radius: 8px; border: 1px solid var(--line); flex: none; }
+.turnbox .ans { font-size: 26px; font-weight: 800; color: var(--red); line-height: 1.3; word-break: break-all; }
+.turnbox .judge button { flex: 1; min-width: 120px; height: 56px; border-radius: 12px; border: none; font-size: 20px; font-weight: 800; color: #fff; }
+.turnbox .judge .ok { background: #12a150; }
+.turnbox .judge .ng { background: var(--red); }
+.turnbox .judge button:disabled { opacity: .35; }
+.turnbox .order { margin-top: 8px; font-size: 13px; color: var(--muted); line-height: 1.9; }
+.turnbox .order span { display: inline-block; padding: 0 8px; border-radius: 99px; border: 1px solid var(--line); background: #fff; color: #333; font-weight: 700; }
+.turnbox .order span.cur { border-color: var(--blue); background: #eef3ff; color: var(--blue); }
+.turnbox .order small { font-weight: 400; color: var(--muted); margin-left: 4px; }
+.turnbox .order i { font-style: normal; margin: 0 4px; }
 
 /* 場（札） */
 .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0; perspective: 900px; }
@@ -90,7 +108,12 @@ select { font-size: 16px; padding: 4px 8px; }
 .board .k.hole { border: 2px dashed #e6dfcf; background: transparent; }
 .board .k.miss { border-color: var(--red); animation: shake .3s; }
 .board .k.answer { border-color: var(--red); box-shadow: 0 0 0 3px #ffd400; animation: glow .5s ease-in-out 4 alternate; }
+.board .k.sel { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue), 0 4px 12px rgba(30,91,255,.35); background: #eef3ff; }
+.board.myturn .k:not(.hole) { border-color: #f2a4ab; }
+.board .k .cap { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.72); color: #fff; font-size: 11px; font-weight: 700; line-height: 1.25; padding: 2px 3px; text-align: center; max-height: 52%; overflow: hidden; pointer-events: none; }
 .small-board { --cols: 8; }
+.turn-board { max-width: 760px; margin-left: auto; margin-right: auto; }
+.turn-board .k { cursor: pointer; }
 .small-board .k { cursor: default; }
 @keyframes shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 @keyframes glow { from { box-shadow: 0 0 0 3px #ffd400; } to { box-shadow: 0 0 0 7px #ffd400; } }
@@ -127,6 +150,7 @@ select { font-size: 16px; padding: 4px 8px; }
 .pbar .pass { flex: none; min-width: 92px; height: 54px; border-radius: 12px; border: 2px solid #333; background: #fff; font-size: 18px; font-weight: 800; color: #111; }
 .pbar .pass:not(:disabled):active { background: #f1f1f1; }
 .pbar .pass:disabled { opacity: .35; }
+.pbar .pass small { display: block; font-size: 11px; font-weight: 700; color: #666; line-height: 1.1; }
 .pbar .hint { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); text-align: center; line-height: 1.4; }
 .pbar .mine { flex: none; display: flex; align-items: flex-end; gap: 4px; }
 .pbar .cnt { font-size: 13px; font-weight: 700; padding-bottom: 2px; }

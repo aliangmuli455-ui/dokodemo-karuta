@@ -49,7 +49,13 @@
   <section id="setup" class="view" hidden>
     <button class="back link" data-go="home">← もどる</button>
     <h2>札を用意する</h2>
-    <p class="small">画像を選ぶと、ファイル名が読み札になります（先頭の「001_」などの番号は自動で外れます）。読み札はあとから書き直せます。<br>画像はこの端末の中で小さくしてから、部屋の参加者にだけ送られます。</p>
+    <div class="row">
+      <label class="modesel">遊び方
+        <select id="mode"><option value="karuta">早取り（カルタ）</option><option value="turn">順番に答える</option></select>
+      </label>
+    </div>
+    <p id="modeInfo" class="small"></p>
+    <p class="small">画像を選ぶと、ファイル名が読み札（答え）になります（先頭の「001_」などの番号は自動で外れます）。読み札はあとから書き直せます。<br>画像はこの端末の中で小さくしてから、部屋の参加者にだけ送られます。</p>
     <div class="row">
       <label class="upload">🖼 画像を選ぶ<input type="file" id="files" accept="image/*" multiple hidden></label>
       <label class="upload">📁 フォルダを選ぶ<input type="file" id="folder" webkitdirectory multiple hidden></label>
@@ -75,6 +81,7 @@
     </div>
 
     <div id="lobby">
+      <p id="modeLabel" class="small"></p>
       <h3>参加者 <span id="pCount" class="muted"></span></h3>
       <ul id="roster" class="roster"></ul>
       <p id="sendInfo" class="small"></p>
@@ -84,13 +91,22 @@
     <div id="game" hidden>
       <div id="scoreboard" class="scoreboard"></div>
       <div id="readBox" class="readbox"></div>
-      <h3>読み札 <span id="leftCount" class="muted"></span></h3>
-      <p class="small">読む札をタップしてから、声に出して読んでね。取られた札・流れた札は場から消えて、山札があれば同じ場所に1枚補充されます。<br>全員がパスすると「流れ」になって、答えを全員に見せます（「流す」ボタンでも流せます）。</p>
-      <div class="row">
-        <button id="randomRead" class="mini">🎲 おまかせで選ぶ</button>
+      <div id="karutaTools">
+        <h3>読み札</h3>
+        <p class="small">読む札をタップしてから、声に出して読んでね。取られた札・流れた札は場から消えて、山札があれば同じ場所に1枚補充されます。<br>全員がパスすると「流れ」になって、答えを全員に見せます（「流す」ボタンでも流せます）。</p>
+        <div class="row">
+          <button id="randomRead" class="mini">🎲 おまかせで選ぶ</button>
+        </div>
+        <ul id="readList" class="readlist"></ul>
       </div>
-      <ul id="readList" class="readlist"></ul>
-      <h3>場</h3>
+      <div id="turnTools" hidden>
+        <p class="small">参加者が順番に札を選んで、答えを声に出して言います。聞いて「正解」か「不正解」を押してね。正解した札はその人のものになって、山札があれば同じ場所に1枚補充されます。不正解の札は場に残ります。</p>
+        <div class="row">
+          <button id="reshuffle" class="mini">🔀 場の札と山札を混ぜて並べ直す</button>
+          <button id="finishGame" class="mini">🏁 ここでおしまいにする</button>
+        </div>
+      </div>
+      <h3>場 <span id="leftCount" class="muted"></span></h3>
       <div id="hostBoard" class="board small-board"></div>
     </div>
     <div class="host-foot">
@@ -108,7 +124,7 @@
     <div id="pScores" class="scoreboard"></div>
     <p id="pStatus" class="status">ホストを探しています…</p>
     <div id="board" class="board"></div>
-    <p class="small rules">違う札を触ると「お手つき」で、ほかの人が札をタップするまで取れません。わからないときは「パス」。</p>
+    <p id="rules" class="small rules">違う札を触ると「お手つき」で、ほかの人が札をタップするまで取れません。わからないときは「パス」。</p>
     <button id="leave" class="link">退室する</button>
     <div id="pBar" class="pbar">
       <button id="passBtn" class="pass" disabled>パス</button>

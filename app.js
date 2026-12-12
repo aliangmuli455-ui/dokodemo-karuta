@@ -6,6 +6,10 @@
  * - 違う札を触るとお手つき：ほかの人が札を触るまで取れない（札が終わったら解除）
  * - 全員パス・ホストの操作で「流れ」：答えを見せて、その札は誰のものにもならない
  * - 場の札が取られた／流れたら、山札から同じ場所に1枚補充。山札が尽きたら歯抜けになる
+ * 遊び方「順番に答える」（mode = 'turn'）
+ * - 参加者が順番に札を1枚選び、答えを声に出して言う。ホストが聞いて正解／不正解を押す
+ * - 正解ならその札を獲得。不正解なら札は場に残る。どちらでも次の人の番
+ * - パスは1人3回まで。ホストはいつでも場の札と山札を混ぜて並べ直せる
  * 通信まわり（暗号化・MQTT）は「どこでも早押しくん」と同じ仕組み
  */
 (() => {
@@ -20,6 +24,11 @@
     '🐻', '🐵', '🦄', '🐙', '🦈', '🐔', '🍣', '🍙', '🍓', '🍩', '⭐', '🔥', '⚡', '🌈', '💎', '👑'];
   const FLOW_HEAD = { pass: '🙅 全員パス！', stuck: '🙅 もう取れる人がいません！', host: '⏭ 流れました！' };
   const FLOW_WHY = { pass: '全員パス', stuck: 'もう取れる人がいない', host: 'ホストが流した' };
+  const PASS_MAX = 3; // 「順番に答える」で、1人がパスできる回数
+  const RULES = {
+    karuta: '違う札を触ると「お手つき」で、ほかの人が札をタップするまで取れません。わからないときは「パス」。',
+    turn: '自分の番が来たら札を1枚選んで、答えを声に出して言ってね。ホストが正解にしたら、その札がもらえます。パスは3回まで。',
+  };
 
   const $ = (id) => document.getElementById(id);
   const enc = new TextEncoder();
@@ -28,6 +37,10 @@
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
   const rid = () => hex(crypto.getRandomValues(new Uint8Array(8)));
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const shuffle = (a) => {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
   const cssId = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/[^\w-]/g, ''));
   const ls = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -154,8 +167,8 @@
   function renderScores(el, list, me, flying, bumpId) {
     el.innerHTML = list.map((p) => {
       const n = Math.max(0, p.score - ((flying && flying[p.id]) || 0));
-      const badge = p.locked ? '<em class="bd lock">お手つき</em>' : p.passed ? '<em class="bd pass">パス</em>' : '';
-      return `<span class="sc" data-id="${esc(p.id)}">${av(p.icon)}<span class="nm">${esc(p.name)}${p.id === me ? '（自分）' : ''}</span>`
+      const badge = p.turn ? '<em class="bd turn">の番</em>' : p.locked ? '<em class="bd lock">お手つき</em>' : p.passed ? '<em class="bd pass">パス</em>' : '';
+      return `<span class="sc${p.turn ? ' now' : ''}" data-id="${esc(p.id)}">${av(p.icon)}<span class="nm">${esc(p.name)}${p.id === me ? '（自分）' : ''}</span>`
         + `${pileHTML(n, false, bumpId === p.id)}<b>${n}</b>${badge}</span>`;
     }).join('');
   }
@@ -226,7 +239,9 @@
     bus: null, room: '', id: '', name: '', icon: '', welcomed: false,
     deck: '', n: 0, cols: 4, slots: [], imgs: {}, round: 0, armed: false, locked: false, passed: false, waiting: false,
     t0: 0, needTimer: null, scores: [], flying: {}, ended: false,
+    mode: 'karuta', turn: null, turnN: 0, sel: null, passes: PASS_MAX, passWait: false,
   };
+  const TURN_RESET = { turn: null, turnN: 0, sel: null, passes: PASS_MAX, passWait: false };
   let chosenIcon = ls.get('dk.icon', ICONS[Math.floor(Math.random() * ICONS.length)]);
 
   function buildIconGrid() {
@@ -260,6 +275,7 @@
     Object.assign(P, {
       room, name, icon: chosenIcon, id: ids[room], welcomed: false,
       deck: '', n: 0, slots: [], imgs: {}, round: 0, armed: false, locked: false, passed: false, waiting: false, scores: [], flying: {}, ended: false,
+      mode: 'karuta', ...TURN_RESET,
     });
     $('pRoom').textContent = room;
     $('pName').innerHTML = `${av(P.icon)} ${esc(name)}`;
@@ -284,10 +300,23 @@
   function sayHello() { if (P.bus) P.bus.send('p', { t: 'hello', id: P.id, name: P.name, icon: P.icon }); }
   function setStatus(text, cls) { $('pStatus').textContent = text; $('pStatus').className = 'status' + (cls ? ' ' + cls : ''); }
   function nameOf(id) { const s = P.scores.find((x) => x.id === id); return s ? s.name : '誰か'; }
+  function whoOf(id) { return id === P.id ? 'あなた' : `${nameOf(id)} `; } // 「あなたがパス」「Aさん がパス」
+
+  // 「順番に答える」：いまの番を status に出す（pre は直前のできごと）
+  function turnStatus(pre) {
+    pre = pre || '';
+    if (P.ended) return;
+    if (!P.turn) { setStatus(pre + '順番を待っています'); return; }
+    if (P.turn === P.id) {
+      setStatus(pre + '🎯 あなたの番！札を選んで、答えを言ってね', 'go');
+      if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+    } else setStatus(pre + `${nameOf(P.turn)} の番です`);
+  }
 
   function renderBoard(fresh) {
     const b = $('board');
     b.style.setProperty('--cols', P.cols);
+    b.classList.toggle('myturn', P.mode === 'turn' && P.turn === P.id && !P.ended);
     if (b.children.length !== P.n) {
       b.innerHTML = '';
       fresh = true;
@@ -301,6 +330,7 @@
     [...b.children].forEach((d, i) => {
       const cid = P.slots[i];
       paintSlot(d, cid, cid == null ? null : P.imgs[cid], fresh);
+      d.classList.toggle('sel', P.mode === 'turn' && P.sel === i && cid != null);
     });
   }
 
@@ -318,6 +348,17 @@
   // 下のバー：パスボタンとひとこと
   function updateBar() {
     const btn = $('passBtn');
+    if (P.mode === 'turn') {
+      const mine = !!P.deck && P.turn === P.id && !P.ended;
+      btn.disabled = !mine || P.passes <= 0 || P.passWait;
+      btn.innerHTML = P.passes > 0 ? `パス<small>あと${P.passes}回</small>` : 'パス<small>使い切り</small>';
+      $('pHint').textContent = P.ended ? 'おしまい！'
+        : !P.deck ? ''
+          : !P.turn ? '順番を待っています'
+            : mine ? (P.sel != null ? '答えを声に出して言ってね（選び直してもOK）' : '札を選んで、答えを声に出して言ってね')
+              : `${nameOf(P.turn)} の番`;
+      return;
+    }
     btn.disabled = !P.armed || P.passed;
     btn.textContent = P.passed && P.armed ? 'パス済み' : 'パス';
     $('pHint').textContent = P.ended ? 'おしまい！'
@@ -342,6 +383,18 @@
 
   function tapCard(i) {
     if (!P.deck || P.slots[i] == null) return;
+    if (P.mode === 'turn') {
+      if (P.ended) return;
+      if (P.turn !== P.id) { setStatus(P.turn ? `今は ${nameOf(P.turn)} の番だよ` : '順番を待っています'); return; }
+      if (P.passWait) return;
+      P.sel = i;
+      renderBoard();
+      if (navigator.vibrate) navigator.vibrate(15);
+      P.bus.send('p', { t: 'pick', id: P.id, n: P.turnN, pos: i });
+      setStatus('答えを声に出して言ってね。ホストが判定します', 'go');
+      updateBar();
+      return;
+    }
     if (!P.armed) { setStatus('まだ読まれていません'); return; }
     if (P.passed) { setStatus('パスしたので、この札はもう取れません', 'miss'); return; }
     if (P.locked) { setStatus('お手つき中！ほかの人が札をタップするまで待ってね', 'miss'); return; }
@@ -362,6 +415,16 @@
   }
 
   $('passBtn').addEventListener('click', () => {
+    if (P.mode === 'turn') {
+      if (P.turn !== P.id || P.passes <= 0 || P.passWait || P.ended) return;
+      P.passWait = true;
+      P.bus.send('p', { t: 'pass', id: P.id, n: P.turnN });
+      setStatus('パスしました', 'miss');
+      updateBar();
+      const n = P.turnN;
+      setTimeout(() => { if (P.passWait && P.turnN === n) { P.passWait = false; updateBar(); } }, 2500);
+      return;
+    }
     if (!P.armed || P.passed) return;
     P.passed = true;
     P.bus.send('p', { t: 'pass', id: P.id, r: P.round });
@@ -384,18 +447,30 @@
         P.bus.send('p', { t: 'pong', id: P.id, n: m.n });
         if (!P.welcomed) sayHello();
         break;
-      case 'scores':
+      case 'scores': {
         P.scores = m.list || [];
+        const me = P.scores.find((s) => s.id === P.id);
+        if (me && typeof me.passes === 'number') P.passes = me.passes;
         renderAllScores();
+        updateBar();
         break;
+      }
       case 'deck': {
         if (m.to && m.to !== P.id) return;
         let fresh = false;
         if (m.deck !== P.deck) {
-          Object.assign(P, { deck: m.deck, imgs: {}, flying: {}, armed: false, round: 0, locked: false, passed: false, waiting: false, ended: false });
+          Object.assign(P, { deck: m.deck, imgs: {}, flying: {}, armed: false, round: 0, locked: false, passed: false, waiting: false, ended: false, ...TURN_RESET });
           $('board').innerHTML = '';
           fresh = true;
           setStatus('札を受け取っています…');
+        }
+        P.mode = m.mode === 'turn' ? 'turn' : 'karuta';
+        $('rules').textContent = RULES[P.mode];
+        if (P.mode === 'turn' && (m.turnN || 0) >= P.turnN) {
+          if (m.turnN !== P.turnN || m.turn !== P.turn) P.passWait = false;
+          P.turn = m.turn || null;
+          P.turnN = m.turnN || 0;
+          P.sel = m.sel == null ? null : m.sel;
         }
         P.n = m.n;
         P.cols = m.cols || 6;
@@ -413,13 +488,44 @@
         renderAllScores();
         updateBar();
         requestSoon(1500);
+        if (P.mode === 'turn') {
+          if (m.note === 'shuffle') turnStatus('🔀 札を混ぜて並べ直しました。');
+          else if (fresh || m.to) turnStatus();
+        }
+        break;
+      }
+      case 'turn':
+        if (m.deck !== P.deck || m.n < P.turnN) return;
+        Object.assign(P, { turnN: m.n, turn: m.id || null, sel: null, passWait: false });
+        renderBoard();
+        turnStatus(m.what === 'pass' ? `${whoOf(m.prev)}がパス。`
+          : m.what === 'miss' ? `${whoOf(m.prev)}は不正解。`
+            : m.what === 'skip' ? `${whoOf(m.prev)}の番を飛ばしました。` : '');
+        updateBar();
+        break;
+      case 'sel':
+        if (m.deck !== P.deck || m.n !== P.turnN) return;
+        P.sel = m.pos;
+        renderBoard();
+        if (P.turn !== P.id) setStatus(`${nameOf(P.turn)} が札を選びました。答えを聞いてね`);
+        updateBar();
+        break;
+      case 'wrong': {
+        if (m.deck !== P.deck) return;
+        P.sel = null;
+        renderBoard();
+        const d = $('board').children[m.pos];
+        if (d) { d.classList.remove('miss'); void d.offsetWidth; d.classList.add('miss'); setTimeout(() => d.classList.remove('miss'), 450); }
+        if (m.id === P.id && navigator.vibrate) navigator.vibrate([40, 40, 40]);
+        setStatus(`❌ ${whoOf(m.id)}は不正解`, 'miss');
+        updateBar();
         break;
       }
       case 'card':
         if (m.deck !== P.deck || P.imgs[m.cid]) return;
         P.imgs[m.cid] = m.img;
         renderBoard();
-        if (!P.armed && P.round === 0 && P.slots.every((c) => c == null || P.imgs[c])) setStatus('札がそろいました！ホストが読むのを待っています');
+        if (P.mode === 'karuta' && !P.armed && P.round === 0 && P.slots.every((c) => c == null || P.imgs[c])) setStatus('札がそろいました！ホストが読むのを待っています');
         break;
       case 'read':
         if (m.deck !== P.deck) return;
@@ -451,6 +557,7 @@
         if (mine && navigator.vibrate) navigator.vibrate(60);
         const from = slotRect($('board').children[m.pos]);
         const src = P.imgs[m.cid];
+        P.sel = null;
         P.slots[m.pos] = null; // 取られた札は場から消える
         renderBoard();
         P.flying[m.by] = (P.flying[m.by] || 0) + 1;
@@ -504,6 +611,9 @@
         if (m.deck && m.deck !== P.deck) return;
         P.armed = false;
         P.ended = true;
+        P.turn = null;
+        P.sel = null;
+        renderBoard();
         setStatus(`おしまい！ ${m.text || ''}`, 'go');
         updateBar();
         break;
@@ -595,14 +705,25 @@
   }
   $('boardSize').addEventListener('change', checkDeck);
 
+  const MODE_INFO = {
+    karuta: 'ホストが読んだ札を、参加者が早い者勝ちで取ります。',
+    turn: '参加者が順番に札を1枚選んで、答えを声に出して言います。ホストが聞いて正解・不正解を押します（パスは1人3回まで）。',
+  };
+  function showModeInfo() { $('modeInfo').textContent = MODE_INFO[$('mode').value] || ''; }
+  $('mode').value = ls.get('dk.mode', 'karuta') === 'turn' ? 'turn' : 'karuta';
+  $('mode').addEventListener('change', () => { ls.set('dk.mode', $('mode').value); showModeInfo(); });
+  showModeInfo();
+
   // ================================================================== HOST: ゲーム
   const JUDGE_MS = 350; // 正しい札が届いてから、ほかの人の分を待つ時間（同時押しの判定用）
   const PRELOAD = 3; // 次に補充される札を、先に何枚送っておくか
   const H = {
     bus: null, room: '', players: new Map(), pingN: 0, pings: new Map(),
-    deck: '', cards: [], slots: [], next: 0, cols: 6, round: 0, reading: null, startAt: 0,
+    deck: '', cards: [], slots: [], reserve: [], cols: 6, round: 0, reading: null, startAt: 0,
     locked: null, passed: new Set(), cands: [], judgeTimer: null,
     cooldownUntil: 0, last: null, started: false, flying: {}, sent: new Set(), flowed: 0,
+    // 「順番に答える」用
+    mode: 'karuta', order: [], ti: -1, turn: null, turnN: 0, sel: null, over: false,
   };
   function newRoomNo() {
     const u = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -615,8 +736,12 @@
   }
   function scoreList() {
     const r = H.reading != null;
+    const turn = H.mode === 'turn';
     return [...H.players.values()].filter((p) => !p.gone)
-      .map((p) => ({ id: p.id, name: p.name, icon: p.icon, score: p.score, passed: r && H.passed.has(p.id), locked: r && H.locked === p.id }))
+      .map((p) => ({
+        id: p.id, name: p.name, icon: p.icon, score: p.score, passed: r && H.passed.has(p.id), locked: r && H.locked === p.id,
+        turn: turn && H.turn === p.id, passes: turn ? p.passes : undefined,
+      }))
       .sort((a, b) => b.score - a.score);
   }
   function sendScores() { if (H.bus) H.bus.send('h', { t: 'scores', list: scoreList() }); }
@@ -632,6 +757,8 @@
     H.room = newRoomNo();
     H.players = new Map();
     H.started = false;
+    H.mode = $('mode').value === 'turn' ? 'turn' : 'karuta';
+    $('modeLabel').textContent = `遊び方：${H.mode === 'turn' ? '順番に答える' : '早取り（カルタ）'}`;
     $('hRoom').textContent = H.room;
     $('lobby').hidden = false;
     $('game').hidden = true;
@@ -647,7 +774,7 @@
     clearInterval(H.pingTimer);
     H.pingTimer = setInterval(hostPing, 2500);
     clearInterval(H.rosterTimer);
-    H.rosterTimer = setInterval(() => { renderRoster(); checkAllDone(); }, 2000);
+    H.rosterTimer = setInterval(() => { renderRoster(); checkAllDone(); checkTurn(); }, 2000);
   });
 
   function hostPing() {
@@ -663,6 +790,7 @@
     return {
       t: 'deck', to, deck: H.deck, n: H.slots.length, cols: H.cols, slots: H.slots,
       reading, round: H.round, since: reading ? now() - H.startAt : 0, locked: H.locked, passed: [...H.passed],
+      mode: H.mode, turn: H.turn, turnN: H.turnN, sel: H.sel,
     };
   }
 
@@ -690,34 +818,33 @@
     sending = false;
   }
   function preload() {
-    const list = [];
-    for (let k = H.next; k < Math.min(H.cards.length, H.next + PRELOAD); k++) if (!H.sent.has(k)) list.push(k);
-    queueCards(list);
+    queueCards(H.reserve.slice(0, PRELOAD).filter((cid) => !H.sent.has(cid)));
   }
 
   function startGame() {
     const size = Number($('boardSize').value);
-    const pool = [...DECK];
-    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    const pool = shuffle([...DECK]);
     H.cards = pool.map((c, cid) => ({ cid, text: c.text.trim(), img: c.img }));
     const n = Math.min(size, H.cards.length);
     H.slots = H.cards.slice(0, n).map((c) => c.cid);
-    H.next = n;
+    H.reserve = H.cards.slice(n).map((c) => c.cid);
     H.cols = n <= 12 ? 4 : n <= 20 ? 5 : 6;
     H.deck = rid();
     clearTimeout(H.judgeTimer);
     Object.assign(H, {
       round: 0, reading: null, locked: null, passed: new Set(), cands: [], judgeTimer: null,
       cooldownUntil: 0, last: null, flying: {}, sent: new Set(), flowed: 0, started: true,
+      order: H.mode === 'turn' ? shuffle(activePlayers().map((p) => p.id)) : [], ti: -1, turn: null, sel: null, over: false,
     });
     sendQueue.length = 0;
-    for (const p of H.players.values()) p.score = 0;
+    for (const p of H.players.values()) { p.score = 0; p.passes = PASS_MAX; }
     $('lobby').hidden = true;
     $('game').hidden = false;
     $('hostBoard').innerHTML = '';
     H.bus.send('h', deckMeta());
     queueCards([...H.slots]);
     preload();
+    if (H.mode === 'turn') nextTurn(null, null);
     sendScores();
     renderGame();
   }
@@ -734,13 +861,14 @@
         const name = String(m.name || '').slice(0, 12) || '名無し';
         const icon = String(m.icon || '🔴').slice(0, 8);
         if (p) { p.name = name; p.icon = icon; p.last = now(); p.gone = false; } else {
-          H.players.set(m.id, { id: m.id, name, icon, last: now(), rtts: [], score: 0, gone: false });
+          H.players.set(m.id, { id: m.id, name, icon, last: now(), rtts: [], score: 0, passes: PASS_MAX, gone: false });
         }
+        if (H.mode === 'turn' && H.started && !H.order.includes(m.id)) H.order.push(m.id); // 途中参加は最後の順番
         H.bus.send('h', { t: 'welcome', to: m.id });
         if (H.started) H.bus.send('h', deckMeta(m.id));
         sendScores();
         renderRoster();
-        if (H.started) renderGame();
+        if (H.started) { checkTurn(); renderGame(); }
         break;
       }
       case 'pong': {
@@ -752,15 +880,27 @@
       }
       case 'need': {
         if (!p || m.deck !== H.deck || !Array.isArray(m.cids)) return;
-        const limit = Math.min(H.cards.length, H.next + PRELOAD);
-        queueCards(m.cids.filter((c) => Number.isInteger(c) && c >= 0 && c < limit));
+        // 場にある札と、次に補充される数枚だけ送る（山札の先まで覗けないように）
+        const ok = new Set([...H.slots.filter((c) => c != null), ...H.reserve.slice(0, PRELOAD)]);
+        queueCards(m.cids.filter((c) => ok.has(c)));
         break;
       }
       case 'take':
         if (!p) return;
         onTake(p, m);
         break;
+      case 'pick':
+        if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN) return;
+        pickCard(m.pos);
+        break;
       case 'pass':
+        if (H.mode === 'turn') {
+          if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN || p.passes <= 0) return;
+          p.passes -= 1;
+          H.last = { kind: 'pass', name: p.name, icon: p.icon };
+          nextTurn('pass', p.id);
+          return;
+        }
         if (!p || H.reading == null || m.r !== H.round || H.passed.has(p.id)) return;
         H.passed.add(p.id);
         sendScores();
@@ -768,7 +908,14 @@
         checkAllDone();
         break;
       case 'bye':
-        if (p) { p.gone = true; renderRoster(); sendScores(); checkAllDone(); }
+        if (p) {
+          p.gone = true;
+          renderRoster();
+          sendScores();
+          checkAllDone();
+          if (turnOpen() && H.turn === p.id) { H.last = { kind: 'skip', name: p.name, icon: p.icon }; nextTurn('skip', p.id); }
+          if (H.started) renderGame();
+        }
         break;
       default:
     }
@@ -796,8 +943,8 @@
 
   // 場の pos が空いたら、山札から1枚補充する。山札がなければ歯抜けにする
   function refill(pos) {
-    if (H.next < H.cards.length) {
-      const cid = H.next++;
+    if (H.reserve.length) {
+      const cid = H.reserve.shift();
       H.slots[pos] = cid;
       if (!H.sent.has(cid)) queueCards([cid], true);
       preload();
@@ -871,6 +1018,150 @@
     flow(act.every((p) => H.passed.has(p.id)) ? 'pass' : 'stuck');
   }
 
+  // ------------------------------------------------------------------ 「順番に答える」
+  const cardsLeft = () => H.slots.some((c) => c != null);
+  // いま番の人が操作できる状態か（正解・不正解の直後の間は止める）
+  function turnOpen() { return H.mode === 'turn' && H.started && !H.over && cardsLeft() && now() >= H.cooldownUntil; }
+
+  // 次の人の番にする。抜けた人・反応がない人は飛ばす。what/prev は直前のできごと（参加者の画面に出す）
+  function nextTurn(what, prev) {
+    if (H.mode !== 'turn' || !H.bus) return;
+    const act = new Set(activePlayers().map((p) => p.id));
+    for (const id of act) if (!H.order.includes(id)) H.order.push(id);
+    const len = H.order.length;
+    let found = -1;
+    for (let k = 1; k <= len; k++) {
+      const idx = (H.ti + k + len) % len;
+      if (act.has(H.order[idx])) { found = idx; break; }
+    }
+    if (found >= 0) H.ti = found;
+    H.turn = found >= 0 ? H.order[found] : null;
+    H.turnN += 1;
+    H.sel = null;
+    H.bus.send('h', { t: 'turn', deck: H.deck, n: H.turnN, id: H.turn, what, prev });
+    sendScores();
+    renderGame();
+  }
+  // 番の人がいないまま止まっていたら（全員抜けた後に誰か来たなど）、番を回す
+  function checkTurn() {
+    if (H.mode === 'turn' && H.turn == null && turnOpen() && activePlayers().length) nextTurn(null, null);
+  }
+
+  function pickCard(pos) {
+    if (!Number.isInteger(pos) || pos < 0 || pos >= H.slots.length || H.slots[pos] == null) return;
+    H.sel = pos;
+    H.bus.send('h', { t: 'sel', deck: H.deck, n: H.turnN, pos });
+    renderGame();
+  }
+
+  function judge(ok) {
+    if (!turnOpen() || H.turn == null || H.sel == null) return;
+    const p = H.players.get(H.turn);
+    const pos = H.sel;
+    const cid = H.slots[pos];
+    if (!p || cid == null) return;
+    const card = H.cards[cid];
+    const deck = H.deck;
+    H.sel = null;
+    let cool;
+    if (ok) {
+      p.score += 1;
+      H.last = { kind: 'take', text: card.text, name: p.name, icon: p.icon };
+      const from = slotRect($('hostBoard').children[pos]);
+      const next = refill(pos);
+      H.bus.send('h', { t: 'taken', deck, r: H.round, pos, by: p.id, cid, next, text: card.text });
+      H.flying[p.id] = (H.flying[p.id] || 0) + 1;
+      const target = $('scoreboard').querySelector(`.sc[data-id="${cssId(p.id)}"] .pile`);
+      flyCard(from, target, card.img, () => {
+        H.flying[p.id] = Math.max(0, (H.flying[p.id] || 1) - 1);
+        renderScores($('scoreboard'), scoreList(), null, H.flying, p.id);
+      });
+      cool = 1300;
+      if (cardsLeft()) setTimeout(() => { if (H.deck === deck && !H.over) nextTurn('take', p.id); }, cool);
+      else { H.turn = null; checkEnd(1200); }
+    } else {
+      H.last = { kind: 'miss', text: card.text, name: p.name, icon: p.icon };
+      H.bus.send('h', { t: 'wrong', deck, n: H.turnN, pos, id: p.id });
+      const d = $('hostBoard').children[pos];
+      if (d) { d.classList.remove('miss'); void d.offsetWidth; d.classList.add('miss'); setTimeout(() => d.classList.remove('miss'), 450); }
+      cool = 1000;
+      setTimeout(() => { if (H.deck === deck && !H.over) nextTurn('miss', p.id); }, cool);
+    }
+    H.cooldownUntil = now() + cool;
+    setTimeout(renderGame, cool + 30);
+    sendScores();
+    renderGame();
+  }
+
+  function skipTurn() {
+    if (!turnOpen() || H.turn == null) return;
+    const p = H.players.get(H.turn);
+    H.last = { kind: 'skip', name: p ? p.name : '', icon: p ? p.icon : '' };
+    nextTurn('skip', H.turn);
+  }
+
+  // 場の札と山札を全部混ぜて、配り直す（番の人はそのまま、選んでいた札は取り消し）
+  function reshuffle() {
+    if (!turnOpen()) return;
+    const pool = shuffle([...H.slots.filter((c) => c != null), ...H.reserve]);
+    const n = H.slots.length;
+    H.slots = Array.from({ length: n }, (_, i) => (i < pool.length ? pool[i] : null));
+    H.reserve = pool.slice(n);
+    H.sel = null;
+    H.last = { kind: 'shuffle' };
+    queueCards(H.slots.filter((c) => c != null && !H.sent.has(c)), true);
+    preload();
+    H.bus.send('h', Object.assign(deckMeta(), { note: 'shuffle' }));
+    renderGame();
+  }
+
+  function finishGame() {
+    if (H.mode !== 'turn' || !H.started || H.over || !cardsLeft()) return;
+    if (!confirm('ゲームをここでおしまいにしますか？')) return;
+    H.over = true;
+    H.turn = null;
+    H.sel = null;
+    H.bus.send('h', { t: 'end', deck: H.deck, text: winnerText() });
+    sendScores();
+    renderGame();
+  }
+  $('reshuffle').addEventListener('click', () => {
+    if (confirm('場の札と山札を全部混ぜて、並べ直しますか？')) reshuffle();
+  });
+  $('finishGame').addEventListener('click', finishGame);
+
+  function turnBoxHTML() {
+    const L = H.last;
+    const lastLine = !L ? ''
+      : L.kind === 'take' ? `⭕ ${esc(L.icon)}${esc(L.name)} が「${esc(L.text)}」を取りました`
+        : L.kind === 'miss' ? `❌ ${esc(L.icon)}${esc(L.name)} は不正解（「${esc(L.text)}」は場に残ります）`
+          : L.kind === 'pass' ? `🙅 ${esc(L.icon)}${esc(L.name)} がパス`
+            : L.kind === 'skip' ? `⏭ ${esc(L.icon)}${esc(L.name)} の番を飛ばしました`
+              : L.kind === 'shuffle' ? '🔀 札を混ぜて並べ直しました' : '';
+    const order = H.order.map((id) => H.players.get(id)).filter((p) => p && !p.gone)
+      .map((p) => `<span class="${p.id === H.turn ? 'cur' : ''}">${esc(p.icon)}${esc(p.name)}<small>パスあと${p.passes}</small></span>`)
+      .join('<i>→</i>');
+    let s = lastLine ? `<div class="sub last">${lastLine}</div>` : '';
+    if (H.turn == null) {
+      s += '<div class="now">参加者を待っています</div>';
+    } else {
+      const p = H.players.get(H.turn);
+      const cooling = now() < H.cooldownUntil;
+      s += `<div class="now">🎯 ${esc(p.icon)}${esc(p.name)} の番</div>`;
+      if (H.sel != null) {
+        const card = H.cards[H.slots[H.sel]];
+        s += `<div class="pick"><img alt="" src="${card.img}"><div><div class="small">選んだ札の答え</div><div class="ans">${esc(card.text)}</div></div></div>`;
+      } else {
+        s += `<div class="sub">${cooling ? '次の人に回しています…' : '札を選ぶのを待っています…（下の場をタップして代わりに選ぶこともできます）'}</div>`;
+      }
+      const dis = H.sel == null || cooling ? ' disabled' : '';
+      s += `<div class="row judge"><button class="ok" id="judgeOk"${dis}>⭕ 正解</button><button class="ng" id="judgeNg"${dis}>❌ 不正解</button></div>`
+        + `<div class="row"><button class="mini" id="skipTurn"${cooling ? ' disabled' : ''}>⏭ この人を飛ばす</button></div>`;
+    }
+    if (order) s += `<div class="order">順番：${order}</div>`;
+    return s;
+  }
+
   function readCard(pos) {
     if (H.reading != null || H.slots[pos] == null || now() < H.cooldownUntil) return;
     H.round += 1;
@@ -900,11 +1191,32 @@
     if (!H.started) return;
     renderScores($('scoreboard'), scoreList(), null, H.flying);
     const onBoard = H.slots.filter((c) => c != null).length;
-    const reserve = H.cards.length - H.next;
+    const reserve = H.reserve.length;
+    const turnMode = H.mode === 'turn';
     $('leftCount').textContent = `場に${onBoard}枚・山札${reserve}枚`;
     const cooling = now() < H.cooldownUntil;
+    $('karutaTools').hidden = turnMode;
+    $('turnTools').hidden = !turnMode;
     const box = $('readBox');
-    if (H.reading != null) {
+    if (turnMode && onBoard && !H.over) {
+      box.className = 'readbox turnbox' + (H.sel != null ? ' active' : '');
+      box.innerHTML = turnBoxHTML();
+      if ($('judgeOk')) {
+        $('judgeOk').addEventListener('click', () => judge(true));
+        $('judgeNg').addEventListener('click', () => judge(false));
+        $('skipTurn').addEventListener('click', skipTurn);
+      }
+      $('reshuffle').disabled = cooling;
+      $('finishGame').disabled = false;
+    } else if (turnMode) {
+      box.className = 'readbox';
+      box.innerHTML = `<div class="now">🎉 おしまい！ ${esc(winnerText())}</div>`
+        + (onBoard ? `<div class="sub">場に${onBoard}枚・山札${reserve}枚が残りました</div>` : '')
+        + '<button class="mini" id="again">同じ札でもう一回</button>';
+      $('again').addEventListener('click', startGame);
+      $('reshuffle').disabled = true;
+      $('finishGame').disabled = true;
+    } else if (H.reading != null) {
       const card = H.cards[H.slots[H.reading]];
       const names = (ids) => ids.map((id) => H.players.get(id)).filter(Boolean).map((x) => `${esc(x.icon)}${esc(x.name)}`).join('、');
       const passed = names([...H.passed]);
@@ -950,18 +1262,32 @@
     });
     $('randomRead').disabled = H.reading != null || cooling || !onBoard;
 
+    // 場（「順番に答える」では参加者と同じ並びで、答えも出す）
     const hb = $('hostBoard');
-    hb.style.setProperty('--cols', Math.max(H.cols, 6));
+    hb.classList.toggle('small-board', !turnMode);
+    hb.classList.toggle('turn-board', turnMode);
+    hb.style.setProperty('--cols', turnMode ? H.cols : Math.max(H.cols, 6));
     let fresh = false;
     if (hb.children.length !== H.slots.length) {
       hb.innerHTML = '';
       fresh = true;
-      for (let i = 0; i < H.slots.length; i++) { const d = document.createElement('div'); d.className = 'k'; hb.appendChild(d); }
+      for (let i = 0; i < H.slots.length; i++) {
+        const d = document.createElement('div');
+        d.className = 'k';
+        d.addEventListener('click', () => { if (H.mode === 'turn' && H.turn != null && turnOpen()) pickCard(i); });
+        hb.appendChild(d);
+      }
     }
     [...hb.children].forEach((d, i) => {
       const cid = H.slots[i];
       paintSlot(d, cid, cid == null ? null : H.cards[cid].img, fresh);
       d.classList.toggle('answer', H.reading === i);
+      d.classList.toggle('sel', turnMode && H.sel === i && cid != null);
+      let cap = d.querySelector('.cap');
+      if (turnMode && cid != null) {
+        if (!cap) { cap = document.createElement('span'); cap.className = 'cap'; d.appendChild(cap); }
+        cap.textContent = H.cards[cid].text;
+      } else if (cap) cap.remove();
     });
   }
 
