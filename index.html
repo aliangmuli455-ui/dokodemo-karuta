@@ -13,7 +13,7 @@
   <!-- ホーム -->
   <section id="home" class="view">
     <h1>どこでもカルタくん</h1>
-    <p class="lead">ホストが画像の札を用意して読み上げ、<br>参加者はスマホで札を取り合います。</p>
+    <p class="lead">画像の札で遊ぶカルタ＆クイズ。<br>みんなでスマホで遊ぶのも、ひとりで挑戦するのもOK。</p>
     <div class="cards">
       <button id="goHost" class="card">
         <span class="card-emoji">📜</span>
@@ -24,6 +24,11 @@
         <span class="card-emoji">🖐</span>
         <span class="card-title">参加する</span>
         <span class="card-sub">部屋番号を入れて札を取る</span>
+      </button>
+      <button id="goSolo" class="card">
+        <span class="card-emoji">🧠</span>
+        <span class="card-title">ひとりで挑戦</span>
+        <span class="card-sub">何枚答えられるかな</span>
       </button>
     </div>
   </section>
@@ -51,7 +56,7 @@
     <h2>札を用意する</h2>
     <div class="row">
       <label class="modesel">遊び方
-        <select id="mode"><option value="karuta">早取り（カルタ）</option><option value="turn">順番に答える</option></select>
+        <select id="mode"><option value="karuta">早取り（カルタ）</option><option value="turn">順番に答える</option><option value="solo">ひとりで挑戦</option></select>
       </label>
     </div>
     <p id="modeInfo" class="small"></p>
@@ -128,11 +133,35 @@
     <button id="leave" class="link">退室する</button>
     <div id="pBar" class="pbar">
       <button id="passBtn" class="pass" disabled>パス</button>
-      <div id="pHint" class="hint"></div>
+      <div class="mid"><button id="zoomBtn" class="zoombtn" hidden>🔍 大きく見る</button><div id="pHint" class="hint"></div></div>
       <div class="mine" title="自分の取り札"><span id="myPile"></span><span class="cnt"><b id="myCount">0</b>枚</span></div>
     </div>
   </section>
 
+  <!-- ひとりで挑戦 -->
+  <section id="solo" class="view" hidden>
+    <div class="topbar">
+      <span>ライフ <span id="sLife"></span></span>
+      <span>⏱ <b id="sTime">0:00</b></span>
+      <span id="sLeft" class="muted"></span>
+    </div>
+    <p id="sStatus" class="status">札を選んでね</p>
+    <div id="sResult" class="soloresult" hidden></div>
+    <div id="soloBoard" class="board"></div>
+    <p class="small rules">札を選んで答えを思い浮かべたら「答えを見る」。合っていたら⭕、ちがっていたら❌を自分で押してね。ミス3回でおしまい。わからない札ばかりのときは「シャッフル」（3回まで）。</p>
+    <button id="soloQuit" class="link">やめる</button>
+    <div class="pbar">
+      <button id="sShuffle" class="pass shuf compact">🔀<br>シャッフル</button>
+      <div class="mid">
+        <div id="sHint" class="hint">札を選んでね</div>
+        <div id="sActs" class="acts" hidden><button id="sZoom" class="zoombtn" title="大きく見る">🔍</button><button id="sReveal" class="reveal">答えを見る</button></div>
+      </div>
+      <div class="mine" title="正解した札"><span id="sPile"></span><span class="cnt"><b id="sCount">0</b>枚</span></div>
+    </div>
+  </section>
+
+  <!-- 札を大きく見せる -->
+  <div id="zoom" class="zoom" hidden></div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.3/dist/mqtt.min.js"></script>
 <script src="app.js"></script>

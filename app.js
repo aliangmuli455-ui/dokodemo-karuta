@@ -24,10 +24,11 @@
     '🐻', '🐵', '🦄', '🐙', '🦈', '🐔', '🍣', '🍙', '🍓', '🍩', '⭐', '🔥', '⚡', '🌈', '💎', '👑'];
   const FLOW_HEAD = { pass: '🙅 全員パス！', stuck: '🙅 もう取れる人がいません！', host: '⏭ 流れました！' };
   const FLOW_WHY = { pass: '全員パス', stuck: 'もう取れる人がいない', host: 'ホストが流した' };
-  const PASS_MAX = 3; // 「順番に答える」で、1人がパスできる回数
+  const SHUF_MAX = 3; // 「順番に答える」「ひとりで挑戦」で、1人がシャッフルできる回数
+  const MISS_MAX = 3; // 「ひとりで挑戦」で、何回まちがえたらおしまいか
   const RULES = {
     karuta: '違う札を触ると「お手つき」で、ほかの人が札をタップするまで取れません。わからないときは「パス」。',
-    turn: '自分の番が来たら札を1枚選んで、答えを声に出して言ってね。ホストが正解にしたら、その札がもらえます。パスは3回まで。',
+    turn: '自分の番が来たら札を1枚選んで、答えを声に出して言ってね。ホストが正解にしたら、その札がもらえます。わからない札ばかりのときは「シャッフル」（1人3回まで）。',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -234,14 +235,60 @@
     d.classList.toggle('back', !!key && !src);
   }
 
+  // ------------------------------------------------------------------ 札を大きく見せる（画面いっぱいの重ね表示）
+  // o: { src, head, ans, foot, actions: [{ label, cls, fn }], tap（画面タップで閉じるか）, onClose(画像の位置) }
+  let zoomState = null;
+  function openZoom(o) {
+    closeZoom();
+    const z = $('zoom');
+    z.innerHTML = '';
+    const add = (cls, text) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; z.appendChild(e); return e; };
+    if (o.head) add('zh', o.head);
+    const im = new Image();
+    im.alt = '';
+    if (o.src) im.src = o.src;
+    z.appendChild(im);
+    if (o.ans) add('za', o.ans);
+    if (o.actions && o.actions.length) {
+      const row = add('zb', '');
+      for (const a of o.actions) {
+        const b = document.createElement('button');
+        b.className = a.cls || '';
+        b.textContent = a.label;
+        b.addEventListener('click', (e) => { e.stopPropagation(); a.fn(); });
+        row.appendChild(b);
+      }
+    }
+    if (o.foot) add('zf', o.foot);
+    z.hidden = false;
+    if (!reduceMotion) z.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 });
+    if (!reduceMotion) im.animate([{ transform: 'scale(.6)' }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.9,.3,1.2)' });
+    zoomState = { onClose: o.onClose || null, tap: o.tap !== false, at: now() };
+  }
+  // 閉じる。silent なら onClose を呼ばない（ゲームを作り直すときなど）
+  function closeZoom(silent) {
+    const st = zoomState;
+    if (!st) return;
+    zoomState = null;
+    const z = $('zoom');
+    const im = z.querySelector('img');
+    const r = im ? im.getBoundingClientRect() : null;
+    z.hidden = true;
+    z.innerHTML = '';
+    if (!silent && st.onClose) st.onClose(r && r.width ? r : null);
+  }
+  $('zoom').addEventListener('click', () => {
+    if (zoomState && zoomState.tap && now() - zoomState.at > 400) closeZoom();
+  });
+
   // ================================================================== PLAYER
   const P = {
     bus: null, room: '', id: '', name: '', icon: '', welcomed: false,
     deck: '', n: 0, cols: 4, slots: [], imgs: {}, round: 0, armed: false, locked: false, passed: false, waiting: false,
     t0: 0, needTimer: null, scores: [], flying: {}, ended: false,
-    mode: 'karuta', turn: null, turnN: 0, sel: null, passes: PASS_MAX, passWait: false,
+    mode: 'karuta', turn: null, turnN: 0, sel: null, shuffles: SHUF_MAX, shufWait: false,
   };
-  const TURN_RESET = { turn: null, turnN: 0, sel: null, passes: PASS_MAX, passWait: false };
+  const TURN_RESET = { turn: null, turnN: 0, sel: null, shuffles: SHUF_MAX, shufWait: false, rsv: 0, revealing: false };
   let chosenIcon = ls.get('dk.icon', ICONS[Math.floor(Math.random() * ICONS.length)]);
 
   function buildIconGrid() {
@@ -345,20 +392,26 @@
     renderMine(bumpId === P.id);
   }
 
-  // 下のバー：パスボタンとひとこと
+  // 下のバー：パス（順番モードではシャッフル）ボタンとひとこと
   function updateBar() {
     const btn = $('passBtn');
+    const zb = $('zoomBtn');
     if (P.mode === 'turn') {
-      const mine = !!P.deck && P.turn === P.id && !P.ended;
-      btn.disabled = !mine || P.passes <= 0 || P.passWait;
-      btn.innerHTML = P.passes > 0 ? `パス<small>あと${P.passes}回</small>` : 'パス<small>使い切り</small>';
-      $('pHint').textContent = P.ended ? 'おしまい！'
+      const mine = !!P.deck && P.turn === P.id && !P.ended && !P.revealing;
+      btn.classList.add('shuf');
+      btn.disabled = !mine || P.shuffles <= 0 || P.shufWait || !P.rsv;
+      btn.innerHTML = P.shuffles > 0 ? `🔀 シャッフル<small>あと${P.shuffles}回</small>` : '🔀 シャッフル<small>使い切り</small>';
+      zb.hidden = P.sel == null || P.slots[P.sel] == null || !P.imgs[P.slots[P.sel]] || P.ended;
+      $('pHint').textContent = !zb.hidden ? '' : P.ended ? 'おしまい！'
         : !P.deck ? ''
+          : P.revealing ? 'ホストが次へ進めるのを待っています'
           : !P.turn ? '順番を待っています'
             : mine ? (P.sel != null ? '答えを声に出して言ってね（選び直してもOK）' : '札を選んで、答えを声に出して言ってね')
               : `${nameOf(P.turn)} の番`;
       return;
     }
+    zb.hidden = true;
+    btn.classList.remove('shuf');
     btn.disabled = !P.armed || P.passed;
     btn.textContent = P.passed && P.armed ? 'パス済み' : 'パス';
     $('pHint').textContent = P.ended ? 'おしまい！'
@@ -384,9 +437,9 @@
   function tapCard(i) {
     if (!P.deck || P.slots[i] == null) return;
     if (P.mode === 'turn') {
-      if (P.ended) return;
+      if (P.ended || P.revealing) return;
       if (P.turn !== P.id) { setStatus(P.turn ? `今は ${nameOf(P.turn)} の番だよ` : '順番を待っています'); return; }
-      if (P.passWait) return;
+      if (P.shufWait) return;
       P.sel = i;
       renderBoard();
       if (navigator.vibrate) navigator.vibrate(15);
@@ -416,13 +469,14 @@
 
   $('passBtn').addEventListener('click', () => {
     if (P.mode === 'turn') {
-      if (P.turn !== P.id || P.passes <= 0 || P.passWait || P.ended) return;
-      P.passWait = true;
-      P.bus.send('p', { t: 'pass', id: P.id, n: P.turnN });
-      setStatus('パスしました', 'miss');
+      if (P.turn !== P.id || P.shuffles <= 0 || P.shufWait || P.ended) return;
+      if (!confirm(`場の札と山札を混ぜて、並べ直しますか？（シャッフルはあと${P.shuffles}回）`)) return;
+      P.shufWait = true;
+      P.bus.send('p', { t: 'shuffle', id: P.id, n: P.turnN });
+      setStatus('🔀 シャッフル中…');
       updateBar();
       const n = P.turnN;
-      setTimeout(() => { if (P.passWait && P.turnN === n) { P.passWait = false; updateBar(); } }, 2500);
+      setTimeout(() => { if (P.shufWait && P.turnN === n) { P.shufWait = false; updateBar(); } }, 2500);
       return;
     }
     if (!P.armed || P.passed) return;
@@ -430,6 +484,12 @@
     P.bus.send('p', { t: 'pass', id: P.id, r: P.round });
     setStatus('パスしました。ほかの人を待っています', 'miss');
     updateBar();
+  });
+
+  $('zoomBtn').addEventListener('click', () => {
+    const cid = P.sel == null ? null : P.slots[P.sel];
+    if (cid == null || !P.imgs[cid]) return;
+    openZoom({ src: P.imgs[cid], foot: 'タップで閉じる' });
   });
 
   function onPlayerMsg(m) {
@@ -450,7 +510,7 @@
       case 'scores': {
         P.scores = m.list || [];
         const me = P.scores.find((s) => s.id === P.id);
-        if (me && typeof me.passes === 'number') P.passes = me.passes;
+        if (me && typeof me.shuffles === 'number') P.shuffles = me.shuffles;
         renderAllScores();
         updateBar();
         break;
@@ -459,6 +519,7 @@
         if (m.to && m.to !== P.id) return;
         let fresh = false;
         if (m.deck !== P.deck) {
+          closeZoom(true);
           Object.assign(P, { deck: m.deck, imgs: {}, flying: {}, armed: false, round: 0, locked: false, passed: false, waiting: false, ended: false, ...TURN_RESET });
           $('board').innerHTML = '';
           fresh = true;
@@ -467,7 +528,8 @@
         P.mode = m.mode === 'turn' ? 'turn' : 'karuta';
         $('rules').textContent = RULES[P.mode];
         if (P.mode === 'turn' && (m.turnN || 0) >= P.turnN) {
-          if (m.turnN !== P.turnN || m.turn !== P.turn) P.passWait = false;
+          if (m.turnN !== P.turnN || m.turn !== P.turn || m.note === 'shuffle') P.shufWait = false;
+          P.rsv = m.rsv || 0;
           P.turn = m.turn || null;
           P.turnN = m.turnN || 0;
           P.sel = m.sel == null ? null : m.sel;
@@ -489,17 +551,17 @@
         updateBar();
         requestSoon(1500);
         if (P.mode === 'turn') {
-          if (m.note === 'shuffle') turnStatus('🔀 札を混ぜて並べ直しました。');
+          if (m.note === 'shuffle') turnStatus(m.by ? `🔀 ${whoOf(m.by)}がシャッフル！` : '🔀 ホストが札を混ぜて並べ直しました。');
           else if (fresh || m.to) turnStatus();
         }
         break;
       }
       case 'turn':
         if (m.deck !== P.deck || m.n < P.turnN) return;
-        Object.assign(P, { turnN: m.n, turn: m.id || null, sel: null, passWait: false });
+        closeZoom(); // 正解の札を大きく見せていたら、ここで取り札の山へ飛ばす
+        Object.assign(P, { turnN: m.n, turn: m.id || null, sel: null, shufWait: false, rsv: m.rsv || 0, revealing: false });
         renderBoard();
-        turnStatus(m.what === 'pass' ? `${whoOf(m.prev)}がパス。`
-          : m.what === 'miss' ? `${whoOf(m.prev)}は不正解。`
+        turnStatus(m.what === 'miss' ? `${whoOf(m.prev)}は不正解。`
             : m.what === 'skip' ? `${whoOf(m.prev)}の番を飛ばしました。` : '');
         updateBar();
         break;
@@ -555,25 +617,19 @@
         const mine = m.by === P.id;
         setStatus(mine ? `🎉 取った！「${m.text}」` : `${nameOf(m.by)} が「${m.text}」を取りました`, mine ? 'go' : '');
         if (mine && navigator.vibrate) navigator.vibrate(60);
-        const from = slotRect($('board').children[m.pos]);
-        const src = P.imgs[m.cid];
         P.sel = null;
-        P.slots[m.pos] = null; // 取られた札は場から消える
-        renderBoard();
-        P.flying[m.by] = (P.flying[m.by] || 0) + 1;
+        P.flying[m.by] = (P.flying[m.by] || 0) + 1; // 山に着くまでは前の枚数のまま
         renderAllScores();
-        const target = mine ? $('myPile').querySelector('.pile') : $('pScores').querySelector(`.sc[data-id="${cssId(m.by)}"] .pile`);
-        flyCard(from, target || $('pScores'), src, () => {
-          P.flying[m.by] = Math.max(0, (P.flying[m.by] || 1) - 1);
-          renderAllScores(m.by);
-        });
-        const deck = P.deck;
-        setTimeout(() => {
-          if (P.deck !== deck) return;
-          P.slots[m.pos] = m.next; // 山札から補充（なければ歯抜けのまま）
-          renderBoard();
-          requestSoon();
-        }, 500);
+        if (P.mode === 'turn') {
+          // 正解した札をいったん大きく見せる。ホストが次へ進めたら（またはタップで閉じたら）山へ飛ぶ
+          const deck = P.deck;
+          P.revealing = true; // ホストが次へ進めるまで、番の人の操作は止める
+          openZoom({
+            src: P.imgs[m.cid], head: mine ? '🎉 正解！' : `⭕ ${nameOf(m.by)} が正解！`, ans: m.text,
+            foot: 'ホストが画面をタップすると次の人の番になります',
+            onClose: (r) => { if (P.deck === deck) landTake(m, r); },
+          });
+        } else landTake(m, slotRect($('board').children[m.pos]));
         updateBar();
         break;
       }
@@ -609,8 +665,10 @@
         break;
       case 'end':
         if (m.deck && m.deck !== P.deck) return;
+        closeZoom();
         P.armed = false;
         P.ended = true;
+        P.revealing = false;
         P.turn = null;
         P.sel = null;
         renderBoard();
@@ -625,11 +683,33 @@
       default:
     }
   }
+  // 取られた札を場から消して、取った人の山へ飛ばす。少しあとに山札から補充
+  function landTake(m, from) {
+    const mine = m.by === P.id;
+    const src = P.imgs[m.cid];
+    P.slots[m.pos] = null;
+    renderBoard();
+    const target = mine ? $('myPile').querySelector('.pile') : $('pScores').querySelector(`.sc[data-id="${cssId(m.by)}"] .pile`);
+    flyCard(from, target || $('pScores'), src, () => {
+      P.flying[m.by] = Math.max(0, (P.flying[m.by] || 1) - 1);
+      renderAllScores(m.by);
+    });
+    const deck = P.deck;
+    setTimeout(() => {
+      if (P.deck !== deck) return;
+      P.slots[m.pos] = m.next; // 山札から補充（なければ歯抜けのまま）
+      renderBoard();
+      requestSoon();
+      updateBar();
+    }, 500);
+  }
+
   $('leave').addEventListener('click', () => {
     const b = P.bus;
     P.bus = null;
     if (b) { b.send('p', { t: 'bye', id: P.id }); setTimeout(() => b.stop(), 300); }
     clearTimeout(P.needTimer);
+    closeZoom(true);
     show('home');
   });
 
@@ -645,7 +725,7 @@
       const url = URL.createObjectURL(file);
       const im = new Image();
       im.onload = () => {
-        const MAX = 420;
+        const MAX = 560; // 拡大表示でも見られるように少し大きめ
         const s = Math.min(1, MAX / Math.max(im.naturalWidth, im.naturalHeight));
         const c = document.createElement('canvas');
         c.width = Math.max(1, Math.round(im.naturalWidth * s));
@@ -654,7 +734,7 @@
         ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
         ctx.drawImage(im, 0, 0, c.width, c.height);
         let q = 0.75, data = c.toDataURL('image/jpeg', q);
-        while (data.length > 90000 && q > 0.35) { q -= 0.1; data = c.toDataURL('image/jpeg', q); }
+        while (data.length > 110000 && q > 0.35) { q -= 0.1; data = c.toDataURL('image/jpeg', q); }
         URL.revokeObjectURL(url);
         resolve(data);
       };
@@ -707,12 +787,25 @@
 
   const MODE_INFO = {
     karuta: 'ホストが読んだ札を、参加者が早い者勝ちで取ります。',
-    turn: '参加者が順番に札を1枚選んで、答えを声に出して言います。ホストが聞いて正解・不正解を押します（パスは1人3回まで）。',
+    turn: '参加者が順番に札を1枚選んで、答えを声に出して言います。ホストが聞いて正解・不正解を押します（シャッフルは1人3回まで）。',
+    solo: '部屋を作らずに、この端末でひとりで遊びます。札を選んで答えを思い浮かべたら「答えを見る」→ 合っていたら⭕。ミス3回でおしまい。何枚答えられるかな？',
   };
-  function showModeInfo() { $('modeInfo').textContent = MODE_INFO[$('mode').value] || ''; }
-  $('mode').value = ls.get('dk.mode', 'karuta') === 'turn' ? 'turn' : 'karuta';
+  const MODES = ['karuta', 'turn', 'solo'];
+  function showModeInfo() {
+    const m = $('mode').value;
+    $('modeInfo').textContent = MODE_INFO[m] || '';
+    $('makeRoom').textContent = m === 'solo' ? 'この札でひとりで始める' : 'この札で部屋を作る';
+  }
+  $('mode').value = MODES.includes(ls.get('dk.mode', 'karuta')) ? ls.get('dk.mode', 'karuta') : 'karuta';
   $('mode').addEventListener('change', () => { ls.set('dk.mode', $('mode').value); showModeInfo(); });
   showModeInfo();
+  $('goSolo').addEventListener('click', () => {
+    $('mode').value = 'solo';
+    ls.set('dk.mode', 'solo');
+    showModeInfo();
+    renderDeck();
+    show('setup');
+  });
 
   // ================================================================== HOST: ゲーム
   const JUDGE_MS = 350; // 正しい札が届いてから、ほかの人の分を待つ時間（同時押しの判定用）
@@ -723,7 +816,7 @@
     locked: null, passed: new Set(), cands: [], judgeTimer: null,
     cooldownUntil: 0, last: null, started: false, flying: {}, sent: new Set(), flowed: 0,
     // 「順番に答える」用
-    mode: 'karuta', order: [], ti: -1, turn: null, turnN: 0, sel: null, over: false,
+    mode: 'karuta', order: [], ti: -1, turn: null, turnN: 0, sel: null, over: false, reveal: null,
   };
   function newRoomNo() {
     const u = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -740,7 +833,7 @@
     return [...H.players.values()].filter((p) => !p.gone)
       .map((p) => ({
         id: p.id, name: p.name, icon: p.icon, score: p.score, passed: r && H.passed.has(p.id), locked: r && H.locked === p.id,
-        turn: turn && H.turn === p.id, passes: turn ? p.passes : undefined,
+        turn: turn && H.turn === p.id, shuffles: turn ? p.shuffles : undefined,
       }))
       .sort((a, b) => b.score - a.score);
   }
@@ -754,6 +847,7 @@
   }
 
   $('makeRoom').addEventListener('click', async () => {
+    if ($('mode').value === 'solo') { startSolo(); return; }
     H.room = newRoomNo();
     H.players = new Map();
     H.started = false;
@@ -790,7 +884,7 @@
     return {
       t: 'deck', to, deck: H.deck, n: H.slots.length, cols: H.cols, slots: H.slots,
       reading, round: H.round, since: reading ? now() - H.startAt : 0, locked: H.locked, passed: [...H.passed],
-      mode: H.mode, turn: H.turn, turnN: H.turnN, sel: H.sel,
+      mode: H.mode, turn: H.turn, turnN: H.turnN, sel: H.sel, rsv: H.reserve.length,
     };
   }
 
@@ -831,13 +925,14 @@
     H.cols = n <= 12 ? 4 : n <= 20 ? 5 : 6;
     H.deck = rid();
     clearTimeout(H.judgeTimer);
+    closeZoom(true);
     Object.assign(H, {
       round: 0, reading: null, locked: null, passed: new Set(), cands: [], judgeTimer: null,
       cooldownUntil: 0, last: null, flying: {}, sent: new Set(), flowed: 0, started: true,
-      order: H.mode === 'turn' ? shuffle(activePlayers().map((p) => p.id)) : [], ti: -1, turn: null, sel: null, over: false,
+      order: H.mode === 'turn' ? shuffle(activePlayers().map((p) => p.id)) : [], ti: -1, turn: null, sel: null, over: false, reveal: null,
     });
     sendQueue.length = 0;
-    for (const p of H.players.values()) { p.score = 0; p.passes = PASS_MAX; }
+    for (const p of H.players.values()) { p.score = 0; p.shuffles = SHUF_MAX; }
     $('lobby').hidden = true;
     $('game').hidden = false;
     $('hostBoard').innerHTML = '';
@@ -861,7 +956,7 @@
         const name = String(m.name || '').slice(0, 12) || '名無し';
         const icon = String(m.icon || '🔴').slice(0, 8);
         if (p) { p.name = name; p.icon = icon; p.last = now(); p.gone = false; } else {
-          H.players.set(m.id, { id: m.id, name, icon, last: now(), rtts: [], score: 0, passes: PASS_MAX, gone: false });
+          H.players.set(m.id, { id: m.id, name, icon, last: now(), rtts: [], score: 0, shuffles: SHUF_MAX, gone: false });
         }
         if (H.mode === 'turn' && H.started && !H.order.includes(m.id)) H.order.push(m.id); // 途中参加は最後の順番
         H.bus.send('h', { t: 'welcome', to: m.id });
@@ -893,14 +988,15 @@
         if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN) return;
         pickCard(m.pos);
         break;
+      case 'shuffle':
+        // 番の人のシャッフル（1人3回まで。番はそのまま）
+        if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN || p.shuffles <= 0 || !H.reserve.length) return;
+        p.shuffles -= 1;
+        reshuffle(p);
+        sendScores();
+        break;
       case 'pass':
-        if (H.mode === 'turn') {
-          if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN || p.passes <= 0) return;
-          p.passes -= 1;
-          H.last = { kind: 'pass', name: p.name, icon: p.icon };
-          nextTurn('pass', p.id);
-          return;
-        }
+        if (H.mode === 'turn') return;
         if (!p || H.reading == null || m.r !== H.round || H.passed.has(p.id)) return;
         H.passed.add(p.id);
         sendScores();
@@ -1021,7 +1117,7 @@
   // ------------------------------------------------------------------ 「順番に答える」
   const cardsLeft = () => H.slots.some((c) => c != null);
   // いま番の人が操作できる状態か（正解・不正解の直後の間は止める）
-  function turnOpen() { return H.mode === 'turn' && H.started && !H.over && cardsLeft() && now() >= H.cooldownUntil; }
+  function turnOpen() { return H.mode === 'turn' && H.started && !H.over && !H.reveal && cardsLeft() && now() >= H.cooldownUntil; }
 
   // 次の人の番にする。抜けた人・反応がない人は飛ばす。what/prev は直前のできごと（参加者の画面に出す）
   function nextTurn(what, prev) {
@@ -1038,7 +1134,7 @@
     H.turn = found >= 0 ? H.order[found] : null;
     H.turnN += 1;
     H.sel = null;
-    H.bus.send('h', { t: 'turn', deck: H.deck, n: H.turnN, id: H.turn, what, prev });
+    H.bus.send('h', { t: 'turn', deck: H.deck, n: H.turnN, id: H.turn, what, prev, rsv: H.reserve.length });
     sendScores();
     renderGame();
   }
@@ -1065,20 +1161,30 @@
     H.sel = null;
     let cool;
     if (ok) {
+      // 正解：札をいったん大きく見せる。画面のどこかをタップしたら、山へ飛ばして次の人の番へ
       p.score += 1;
       H.last = { kind: 'take', text: card.text, name: p.name, icon: p.icon };
-      const from = slotRect($('hostBoard').children[pos]);
       const next = refill(pos);
       H.bus.send('h', { t: 'taken', deck, r: H.round, pos, by: p.id, cid, next, text: card.text });
       H.flying[p.id] = (H.flying[p.id] || 0) + 1;
-      const target = $('scoreboard').querySelector(`.sc[data-id="${cssId(p.id)}"] .pile`);
-      flyCard(from, target, card.img, () => {
-        H.flying[p.id] = Math.max(0, (H.flying[p.id] || 1) - 1);
-        renderScores($('scoreboard'), scoreList(), null, H.flying, p.id);
+      H.reveal = { pid: p.id };
+      openZoom({
+        src: card.img, head: `⭕ ${p.icon}${p.name} 正解！`, ans: card.text,
+        foot: cardsLeft() ? '画面のどこかをタップすると、次の人の番になります' : '画面のどこかをタップすると、結果発表',
+        onClose: (from) => {
+          if (H.deck !== deck) return;
+          const target = $('scoreboard').querySelector(`.sc[data-id="${cssId(p.id)}"] .pile`);
+          flyCard(from, target, card.img, () => {
+            H.flying[p.id] = Math.max(0, (H.flying[p.id] || 1) - 1);
+            renderScores($('scoreboard'), scoreList(), null, H.flying, p.id);
+          });
+          H.reveal = null;
+          if (H.over) { renderGame(); return; }
+          if (cardsLeft()) nextTurn('take', p.id);
+          else { H.turn = null; checkEnd(900); renderGame(); }
+        },
       });
-      cool = 1300;
-      if (cardsLeft()) setTimeout(() => { if (H.deck === deck && !H.over) nextTurn('take', p.id); }, cool);
-      else { H.turn = null; checkEnd(1200); }
+      cool = 0;
     } else {
       H.last = { kind: 'miss', text: card.text, name: p.name, icon: p.icon };
       H.bus.send('h', { t: 'wrong', deck, n: H.turnN, pos, id: p.id });
@@ -1101,17 +1207,18 @@
   }
 
   // 場の札と山札を全部混ぜて、配り直す（番の人はそのまま、選んでいた札は取り消し）
-  function reshuffle() {
+  // by: シャッフルした参加者（ホストが押したときは なし）
+  function reshuffle(by) {
     if (!turnOpen()) return;
     const pool = shuffle([...H.slots.filter((c) => c != null), ...H.reserve]);
     const n = H.slots.length;
     H.slots = Array.from({ length: n }, (_, i) => (i < pool.length ? pool[i] : null));
     H.reserve = pool.slice(n);
     H.sel = null;
-    H.last = { kind: 'shuffle' };
+    H.last = by ? { kind: 'shuffle', name: by.name, icon: by.icon } : { kind: 'shuffle' };
     queueCards(H.slots.filter((c) => c != null && !H.sent.has(c)), true);
     preload();
-    H.bus.send('h', Object.assign(deckMeta(), { note: 'shuffle' }));
+    H.bus.send('h', Object.assign(deckMeta(), { note: 'shuffle', by: by ? by.id : null }));
     renderGame();
   }
 
@@ -1126,7 +1233,7 @@
     renderGame();
   }
   $('reshuffle').addEventListener('click', () => {
-    if (confirm('場の札と山札を全部混ぜて、並べ直しますか？')) reshuffle();
+    if (confirm('場の札と山札を全部混ぜて、並べ直しますか？')) reshuffle(null);
   });
   $('finishGame').addEventListener('click', finishGame);
 
@@ -1135,11 +1242,10 @@
     const lastLine = !L ? ''
       : L.kind === 'take' ? `⭕ ${esc(L.icon)}${esc(L.name)} が「${esc(L.text)}」を取りました`
         : L.kind === 'miss' ? `❌ ${esc(L.icon)}${esc(L.name)} は不正解（「${esc(L.text)}」は場に残ります）`
-          : L.kind === 'pass' ? `🙅 ${esc(L.icon)}${esc(L.name)} がパス`
-            : L.kind === 'skip' ? `⏭ ${esc(L.icon)}${esc(L.name)} の番を飛ばしました`
-              : L.kind === 'shuffle' ? '🔀 札を混ぜて並べ直しました' : '';
+          : L.kind === 'skip' ? `⏭ ${esc(L.icon)}${esc(L.name)} の番を飛ばしました`
+            : L.kind === 'shuffle' ? (L.name ? `🔀 ${esc(L.icon)}${esc(L.name)} がシャッフル` : '🔀 札を混ぜて並べ直しました') : '';
     const order = H.order.map((id) => H.players.get(id)).filter((p) => p && !p.gone)
-      .map((p) => `<span class="${p.id === H.turn ? 'cur' : ''}">${esc(p.icon)}${esc(p.name)}<small>パスあと${p.passes}</small></span>`)
+      .map((p) => `<span class="${p.id === H.turn ? 'cur' : ''}">${esc(p.icon)}${esc(p.name)}<small>🔀あと${p.shuffles}</small></span>`)
       .join('<i>→</i>');
     let s = lastLine ? `<div class="sub last">${lastLine}</div>` : '';
     if (H.turn == null) {
@@ -1150,7 +1256,8 @@
       s += `<div class="now">🎯 ${esc(p.icon)}${esc(p.name)} の番</div>`;
       if (H.sel != null) {
         const card = H.cards[H.slots[H.sel]];
-        s += `<div class="pick"><img alt="" src="${card.img}"><div><div class="small">選んだ札の答え</div><div class="ans">${esc(card.text)}</div></div></div>`;
+        s += `<div class="pick"><img alt="" id="pickImg" title="大きく見る" src="${card.img}"><div><div class="small">選んだ札の答え</div><div class="ans">${esc(card.text)}</div>`
+          + '<button class="mini" id="pickZoom">🔍 大きく見る</button></div></div>';
       } else {
         s += `<div class="sub">${cooling ? '次の人に回しています…' : '札を選ぶのを待っています…（下の場をタップして代わりに選ぶこともできます）'}</div>`;
       }
@@ -1206,7 +1313,12 @@
         $('judgeNg').addEventListener('click', () => judge(false));
         $('skipTurn').addEventListener('click', skipTurn);
       }
-      $('reshuffle').disabled = cooling;
+      if ($('pickZoom')) {
+        const z = () => { const c = H.cards[H.slots[H.sel]]; if (c) openZoom({ src: c.img, ans: c.text, foot: 'タップで閉じる' }); };
+        $('pickZoom').addEventListener('click', z);
+        $('pickImg').addEventListener('click', z);
+      }
+      $('reshuffle').disabled = cooling || !!H.reveal;
       $('finishGame').disabled = false;
     } else if (turnMode) {
       box.className = 'readbox';
@@ -1312,7 +1424,181 @@
     if (b) { b.send('h', { t: 'closed' }); setTimeout(() => b.stop(), 400); }
     clearInterval(H.pingTimer);
     clearInterval(H.rosterTimer);
+    closeZoom(true);
     H.started = false;
     show('home');
+  });
+
+  // ================================================================== ひとりで挑戦（通信なし・この端末だけ）
+  const S = {
+    cards: [], slots: [], reserve: [], cols: 4, sel: null, score: 0, miss: 0, shuffles: SHUF_MAX,
+    t0: 0, tEnd: 0, done: false, timer: null, flying: 0, best: null, key: '', gen: 0, verdict: null,
+  };
+  const fmtTime = (ms) => { const t = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+  // 自己ベストは「同じ札の組み合わせ」ごとに、この端末に保存する
+  function deckKey(texts) {
+    let h = 0;
+    for (const ch of [...texts].sort().join('\n')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return `dk.best.${texts.length}.${h.toString(36)}`;
+  }
+
+  function startSolo() {
+    const size = Number($('boardSize').value);
+    S.cards = shuffle([...DECK]).map((c, cid) => ({ cid, text: c.text.trim(), img: c.img }));
+    const n = Math.min(size, S.cards.length);
+    S.slots = S.cards.slice(0, n).map((c) => c.cid);
+    S.reserve = S.cards.slice(n).map((c) => c.cid);
+    S.cols = n <= 12 ? 4 : n <= 20 ? 5 : 6;
+    Object.assign(S, {
+      sel: null, score: 0, miss: 0, shuffles: SHUF_MAX, t0: now(), tEnd: 0, done: false, flying: 0,
+      key: deckKey(S.cards.map((c) => c.text)), gen: S.gen + 1, verdict: null,
+    });
+    S.best = ls.get(S.key, null);
+    closeZoom(true);
+    $('soloBoard').innerHTML = '';
+    $('sResult').hidden = true;
+    clearInterval(S.timer);
+    S.timer = setInterval(soloTick, 500);
+    soloTick();
+    show('solo');
+    soloStatus('札を選んでね');
+    renderSolo();
+  }
+  function soloTick() { $('sTime').textContent = fmtTime((S.done ? S.tEnd : now()) - S.t0); }
+  function soloStatus(text, cls) { $('sStatus').textContent = text; $('sStatus').className = 'status' + (cls ? ' ' + cls : ''); }
+
+  function renderSolo(bump) {
+    const b = $('soloBoard');
+    b.style.setProperty('--cols', S.cols);
+    let fresh = false;
+    if (b.children.length !== S.slots.length) {
+      b.innerHTML = '';
+      fresh = true;
+      for (let i = 0; i < S.slots.length; i++) {
+        const d = document.createElement('div');
+        d.className = 'k';
+        d.addEventListener('pointerdown', (e) => { e.preventDefault(); soloTap(i); });
+        b.appendChild(d);
+      }
+    }
+    [...b.children].forEach((d, i) => {
+      const cid = S.slots[i];
+      paintSlot(d, cid, cid == null ? null : S.cards[cid].img, fresh);
+      d.classList.toggle('sel', S.sel === i && cid != null);
+    });
+    b.classList.toggle('myturn', !S.done);
+    const shown = Math.max(0, S.score - S.flying);
+    $('sPile').innerHTML = pileHTML(shown, true, bump);
+    $('sCount').textContent = shown;
+    $('sLife').textContent = '❤️'.repeat(Math.max(0, MISS_MAX - S.miss)) + '🖤'.repeat(Math.min(MISS_MAX, S.miss));
+    $('sLeft').textContent = `場に${S.slots.filter((c) => c != null).length}枚・山札${S.reserve.length}枚`;
+    const btn = $('sShuffle');
+    btn.disabled = S.done || S.shuffles <= 0 || !S.reserve.length;
+    btn.innerHTML = `🔀<br>シャッフル<small>${S.shuffles > 0 ? `あと${S.shuffles}回` : '使い切り'}</small>`;
+    const picked = S.sel != null && !S.done;
+    $('sActs').hidden = !picked;
+    $('sHint').hidden = picked;
+    $('sHint').textContent = S.done ? 'おしまい！' : '札を選んでね';
+  }
+
+  function soloTap(i) {
+    if (S.done || zoomState || S.slots[i] == null) return;
+    S.sel = i;
+    if (navigator.vibrate) navigator.vibrate(15);
+    soloStatus('答えを思い浮かべたら「答えを見る」');
+    renderSolo();
+  }
+  $('sZoom').addEventListener('click', () => {
+    const cid = S.sel == null ? null : S.slots[S.sel];
+    if (cid != null) openZoom({ src: S.cards[cid].img, foot: 'タップで閉じる' });
+  });
+  $('sReveal').addEventListener('click', () => {
+    if (S.sel == null || S.done) return;
+    const pos = S.sel;
+    const cid = S.slots[pos];
+    if (cid == null) return;
+    const card = S.cards[cid];
+    S.verdict = null;
+    const pick = (ok) => { S.verdict = ok; closeZoom(); };
+    openZoom({
+      src: card.img, head: '答えは…', ans: card.text, tap: false,
+      actions: [{ label: '⭕ 合ってた', cls: 'ok', fn: () => pick(true) }, { label: '❌ ちがった', cls: 'ng', fn: () => pick(false) }],
+      onClose: (from) => { if (S.verdict != null) soloAfter(pos, cid, S.verdict, from); },
+    });
+  });
+
+  // 自己判定のあと：正解なら山へ、まちがいならライフが減る。どちらも札は場から外れて補充
+  function soloAfter(pos, cid, ok, from) {
+    const card = S.cards[cid];
+    const gen = S.gen;
+    S.sel = null;
+    S.slots[pos] = null;
+    if (ok) {
+      S.score += 1;
+      S.flying += 1;
+      soloStatus(`⭕ 正解！「${card.text}」`, 'go');
+      flyCard(from, $('sPile').querySelector('.pile'), card.img, () => {
+        if (S.gen !== gen) return;
+        S.flying = Math.max(0, S.flying - 1);
+        renderSolo(true);
+      });
+    } else {
+      S.miss += 1;
+      if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
+      soloStatus(S.miss >= MISS_MAX ? `❌ 「${card.text}」でした…` : `❌ 「${card.text}」でした（あと${MISS_MAX - S.miss}回ミスでおしまい）`, 'miss');
+    }
+    renderSolo();
+    setTimeout(() => {
+      if (S.gen !== gen) return;
+      if (S.reserve.length) S.slots[pos] = S.reserve.shift();
+      renderSolo();
+      if (S.miss >= MISS_MAX) soloEnd('miss');
+      else if (!S.slots.some((c) => c != null)) soloEnd('clear');
+    }, 500);
+  }
+
+  function soloEnd(why) {
+    S.done = true;
+    S.tEnd = now();
+    clearInterval(S.timer);
+    soloTick();
+    const time = S.tEnd - S.t0;
+    const best = S.best;
+    const isBest = S.score > 0 && (!best || S.score > best.score || (S.score === best.score && time < best.time));
+    if (isBest) ls.set(S.key, { score: S.score, time });
+    const box = $('sResult');
+    box.innerHTML = `<div class="rh">${why === 'clear' ? '🎉 全部答えた！クリア！' : `💥 ミス${MISS_MAX}回でおしまい！`}</div>`
+      + `<div class="rs"><b>${S.score}</b>枚 正解</div>`
+      + `<div class="rt">答えた札 ${S.score + S.miss}枚・タイム ${fmtTime(time)}</div>`
+      + (isBest ? '<div class="rb">🏆 自己ベスト更新！</div>'
+        : best ? `<div class="rt">自己ベスト：${best.score}枚（${fmtTime(best.time)}）</div>` : '')
+      + '<div class="row"><button class="primary" id="soloAgain">もう一回</button><button class="mini" id="soloBack">札を選び直す</button></div>';
+    box.hidden = false;
+    $('soloAgain').addEventListener('click', startSolo);
+    $('soloBack').addEventListener('click', () => show('setup'));
+    soloStatus('おしまい！', 'go');
+    renderSolo();
+    box.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+  }
+
+  $('sShuffle').addEventListener('click', () => {
+    if (S.done || S.shuffles <= 0 || !S.reserve.length || zoomState) return;
+    if (!confirm(`場の札と山札を混ぜて、並べ直しますか？（シャッフルはあと${S.shuffles}回）`)) return;
+    S.shuffles -= 1;
+    const pool = shuffle([...S.slots.filter((c) => c != null), ...S.reserve]);
+    const n = S.slots.length;
+    S.slots = Array.from({ length: n }, (_, i) => (i < pool.length ? pool[i] : null));
+    S.reserve = pool.slice(n);
+    S.sel = null;
+    soloStatus('🔀 シャッフルしました。札を選んでね');
+    renderSolo();
+  });
+  $('soloQuit').addEventListener('click', () => {
+    if (!S.done && !confirm('ここでやめますか？（記録は残りません）')) return;
+    S.done = true;
+    S.gen += 1;
+    clearInterval(S.timer);
+    closeZoom(true);
+    show('setup');
   });
 })();
