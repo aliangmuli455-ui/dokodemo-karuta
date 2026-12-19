@@ -557,6 +557,7 @@
       }
       case 'turn':
         if (m.deck !== P.deck || m.n < P.turnN) return;
+        P.revealing = false;
         closeZoom(); // 正解の札を大きく見せていたら、ここで取り札の山へ飛ばす
         Object.assign(P, { turnN: m.n, turn: m.id || null, sel: null, shufWait: false, rsv: m.rsv || 0, revealing: false });
         renderBoard();
@@ -614,19 +615,27 @@
         if (m.deck !== P.deck) return;
         if (m.r === P.round) Object.assign(P, { armed: false, waiting: false, locked: false });
         const mine = m.by === P.id;
-        setStatus(mine ? `🎉 取った！「${m.text}」` : `${nameOf(m.by)} が「${m.text}」を取りました`, mine ? 'go' : '');
+        // 「順番に答える」では、参加者の画面に答えは出さない（画像だけ）
+        const said = P.mode === 'turn' ? '' : `「${m.text}」`;
+        setStatus(mine ? `🎉 ${P.mode === 'turn' ? '正解！' : '取った！'}${said}` : `${nameOf(m.by)} が${said || '正解！'}${said ? 'を取りました' : ''}`, mine ? 'go' : '');
         if (mine && navigator.vibrate) navigator.vibrate(60);
         P.sel = null;
         P.flying[m.by] = (P.flying[m.by] || 0) + 1; // 山に着くまでは前の枚数のまま
         renderAllScores();
         if (P.mode === 'turn') {
-          // 正解した札をいったん大きく見せる。ホストが次へ進めたら（またはタップで閉じたら）山へ飛ぶ
+          // 正解した札をいったん大きく見せる（画像だけ）。閉じたら山へ飛ぶ
+          // 正解した本人がタップで閉じたら、ホストに「次へ」を送る（ホストの画面も閉じて次の人の番になる）
           const deck = P.deck;
-          P.revealing = true; // ホストが次へ進めるまで、番の人の操作は止める
+          const n = P.turnN;
+          P.revealing = true; // 次の人の番になるまで、番の人の操作は止める
           openZoom({
-            src: P.imgs[m.cid], head: mine ? '🎉 正解！' : `⭕ ${nameOf(m.by)} が正解！`, ans: m.text,
-            foot: 'ホストが画面をタップすると次の人の番になります',
-            onClose: (r) => { if (P.deck === deck) landTake(m, r); },
+            src: P.imgs[m.cid], head: mine ? '🎉 正解！' : `⭕ ${nameOf(m.by)} が正解！`,
+            foot: mine ? 'タップすると次の人の番になります' : `${nameOf(m.by)}かホストがタップすると、次の人の番になります（タップで閉じる）`,
+            onClose: (r) => {
+              if (P.deck !== deck) return;
+              landTake(m, r);
+              if (mine && P.revealing && P.turnN === n) sendNext(deck, n);
+            },
           });
         } else landTake(m, slotRect($('board').children[m.pos]));
         updateBar();
@@ -664,10 +673,10 @@
         break;
       case 'end':
         if (m.deck && m.deck !== P.deck) return;
+        P.revealing = false;
         closeZoom();
         P.armed = false;
         P.ended = true;
-        P.revealing = false;
         P.turn = null;
         P.sel = null;
         renderBoard();
@@ -682,6 +691,16 @@
       default:
     }
   }
+  // 正解した本人が大きい表示を閉じた：ホストに次へ進めてもらう（届かなかったときのために少し後にもう一度）
+  function sendNext(deck, n) {
+    if (!P.bus) return;
+    P.bus.send('p', { t: 'next', id: P.id, n });
+    setStatus('次の人に回しています…');
+    setTimeout(() => {
+      if (P.bus && P.deck === deck && P.revealing && P.turnN === n) P.bus.send('p', { t: 'next', id: P.id, n });
+    }, 2000);
+  }
+
   // 取られた札を場から消して、取った人の山へ飛ばす。少しあとに山札から補充
   function landTake(m, from) {
     const mine = m.by === P.id;
@@ -979,6 +998,11 @@
         if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN) return;
         pickCard(m.pos);
         break;
+      case 'next':
+        // 正解した本人が大きい表示を閉じた → ホストの表示も閉じて次の人の番へ（閉じる処理の中で進む）
+        if (!p || !H.reveal || H.reveal.pid !== p.id || m.n !== H.turnN) return;
+        closeZoom();
+        break;
       case 'shuffle':
         // 番の人のシャッフル（1人3回まで。番はそのまま）
         if (!p || !turnOpen() || p.id !== H.turn || m.n !== H.turnN || p.shuffles <= 0 || !H.reserve.length) return;
@@ -1161,7 +1185,8 @@
       H.reveal = { pid: p.id };
       openZoom({
         src: card.img, head: `⭕ ${p.icon}${p.name} 正解！`, ans: card.text,
-        foot: cardsLeft() ? '画面のどこかをタップすると、次の人の番になります' : '画面のどこかをタップすると、結果発表',
+        foot: (cardsLeft() ? '画面のどこかをタップすると、次の人の番になります' : '画面のどこかをタップすると、結果発表')
+          + `（${p.name}がスマホで閉じても進みます）`,
         onClose: (from) => {
           if (H.deck !== deck) return;
           const target = $('scoreboard').querySelector(`.sc[data-id="${cssId(p.id)}"] .pile`);
